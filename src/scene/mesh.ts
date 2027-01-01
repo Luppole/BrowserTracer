@@ -1,9 +1,14 @@
 import { add, cross, normalize, scale, sub, type Vec3 } from '../math/vec3';
 
+/** Position on a texture. */
+export type Uv = readonly [number, number];
+
 export interface Mesh {
   positions: Vec3[];
   /** Present for smooth meshes, one per position. Flat meshes leave it out. */
   normals?: Vec3[];
+  /** One per position, when the mesh has textures. */
+  uvs?: Uv[];
   /** Three indices per triangle, counter-clockwise seen from outside. */
   indices: number[];
 }

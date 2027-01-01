@@ -1,4 +1,6 @@
 import type { Vec3 } from '../math/vec3';
+import type { Textures } from '../gpu/textures';
+import type { Uv } from './mesh';
 import type { Panorama } from './panorama';
 
 /** The order is the numeric code the shader uses. */
@@ -22,6 +24,17 @@ export interface Material {
   color2?: Vec3;
   /** Size of one checker square in world units. */
   checker?: number;
+  /** Share of a plastic surface that is metal instead. */
+  metalness?: number;
+  /** Light that the surface gives off on top of what it reflects. */
+  glow?: Vec3;
+  opacity?: number;
+  /** Hides parts with less opacity than this. -1 lets a matching share of the light through. */
+  cutoff?: number;
+  /** Strength of the normal texture. */
+  bump?: number;
+  /** Texture layers. Each one is multiplied with the value it belongs to. */
+  maps?: { color?: number; surface?: number; normal?: number; glow?: number };
 }
 
 export interface Sphere {
@@ -35,6 +48,7 @@ export interface Triangle {
   type: 'triangle';
   positions: readonly [Vec3, Vec3, Vec3];
   normals: readonly [Vec3, Vec3, Vec3];
+  uvs?: readonly [Uv, Uv, Uv];
   material: number;
 }
 
@@ -78,6 +92,7 @@ export interface Scene {
   name: string;
   primitives: Primitive[];
   materials: Material[];
+  textures?: Textures;
   environment: Environment;
   camera: CameraState;
   exposure: number;
