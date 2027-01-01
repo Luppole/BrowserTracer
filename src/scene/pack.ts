@@ -17,11 +17,11 @@ const triangleArea = ({ positions: [a, b, c] }: Triangle) =>
 const sphereArea = ({ radius }: Sphere) => 4 * Math.PI * radius * radius;
 
 export function packMaterials(materials: readonly Material[]): ArrayBuffer {
-  const buffer = new ArrayBuffer(Math.max(1, materials.length) * 64);
+  const buffer = new ArrayBuffer(Math.max(1, materials.length) * 96);
   const f = new Float32Array(buffer);
   const u = new Uint32Array(buffer);
   materials.forEach((m, i) => {
-    const at = i * 16;
+    const at = i * 24;
     f.set(m.color, at);
     u[at + 3] = MATERIAL_KINDS.indexOf(m.kind);
     f.set(m.color2 ?? m.color, at + 4);
@@ -30,6 +30,11 @@ export function packMaterials(materials: readonly Material[]): ArrayBuffer {
     f[at + 9] = m.ior;
     f[at + 10] = m.dispersion;
     f[at + 11] = m.strength;
+    f.set(m.glow ?? [0, 0, 0], at + 12);
+    f[at + 15] = m.metalness ?? 0;
+    const { color = -1, surface = -1, normal = -1, glow = -1 } = m.maps ?? {};
+    new Int32Array(buffer).set([color, surface, normal, glow], at + 16);
+    f.set([m.cutoff ?? 0, m.opacity ?? 1, m.bump ?? 1], at + 20);
   });
   return buffer;
 }
@@ -49,7 +54,7 @@ export function packScene(scene: Scene, bvh: Bvh = buildBvh(scene.primitives)): 
   const primitives = new ArrayBuffer(n * 48);
   const pf = new Float32Array(primitives);
   const pu = new Uint32Array(primitives);
-  const normals = new Float32Array(n * 12);
+  const normals = new Float32Array(n * 16);
   const lights: { index: number; power: number }[] = [];
   bvh.order.forEach((source, i) => {
     const p = scene.primitives[source];
@@ -63,7 +68,14 @@ export function packScene(scene: Scene, bvh: Bvh = buildBvh(scene.primitives)): 
       pf.set(p.positions[0], at);
       pf.set(sub(p.positions[1], p.positions[0]), at + 4);
       pf.set(sub(p.positions[2], p.positions[0]), at + 8);
-      p.normals.forEach((normal, k) => normals.set(normal, at + k * 4));
+      if (scene.materials[p.material].cutoff !== undefined) pu[at + 11] = 1;
+      p.normals.forEach((normal, k) => normals.set(normal, i * 16 + k * 4));
+      if (p.uvs) {
+        const [a, b, c] = p.uvs;
+        normals.set([...a, ...b], i * 16 + 12);
+        normals[i * 16 + 7] = c[0];
+        normals[i * 16 + 11] = c[1];
+      }
     }
     const m = scene.materials[p.material];
     if (m.kind === 'light') {
@@ -85,7 +97,7 @@ export function packScene(scene: Scene, bvh: Bvh = buildBvh(scene.primitives)): 
     lu[i * 4] = index;
     lf[i * 4 + 1] = running / total;
     lf[i * 4 + 2] = power / total;
-    normals[index * 12 + 3] = power / total;
+    normals[index * 16 + 3] = power / total;
   });
 
   return {

@@ -76,15 +76,15 @@ describe('packScene', () => {
     expect([f[2], f[6]].sort()).toEqual([0.25, 0.75]);
     expect(f[5]).toBe(1);
     const chances = new Float32Array(packed.normals);
-    expect(chances[3] + chances[15] + chances[27]).toBe(1);
+    expect(chances[3] + chances[19] + chances[35]).toBe(1);
   });
 
   it.each(Object.entries(SCENES))('packs "%s" without broken numbers', (_, make) => {
     const scene = make();
     const packed = packScene(scene);
     expect(packed.primitives.byteLength).toBe(scene.primitives.length * 48);
-    expect(packed.normals.byteLength).toBe(scene.primitives.length * 48);
-    for (const buffer of [packed.nodes, packed.normals, packed.materials])
+    expect(packed.normals.byteLength).toBe(scene.primitives.length * 64);
+    for (const buffer of [packed.nodes, packed.normals])
       expect(new Float32Array(buffer).every(Number.isFinite)).toBe(true);
     for (const p of scene.primitives) expect(scene.materials[p.material]).toBeDefined();
   });

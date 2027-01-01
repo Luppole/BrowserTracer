@@ -59,7 +59,7 @@ export class App {
       exposure: scene.exposure,
     };
     this.selected = null;
-    this.renderer.setScene(packScene(scene, this.bvh));
+    this.renderer.setScene(packScene(scene, this.bvh), scene.textures);
     this.stale = true;
     this.onChange();
   }
@@ -97,7 +97,7 @@ export class App {
     this.scene.materials[index] = after;
     // The list of lights is part of the scene data, so it needs rebuilding when one comes or goes.
     if ((before.kind === 'light') !== (after.kind === 'light'))
-      this.renderer.setScene(packScene(this.scene, this.bvh));
+      this.renderer.setScene(packScene(this.scene, this.bvh), this.scene.textures);
     else this.renderer.setMaterials(packMaterials(this.scene.materials));
     this.changed();
   }
