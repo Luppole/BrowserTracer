@@ -350,3 +350,156 @@ fn limited(c: vec3f, bounce: u32) -> vec3f {
   if (params.clampTo <= 0.0 || bounce == 0u) { return c; }
   return c * min(1.0, params.clampTo / max(1e-6, max(c.x, max(c.y, c.z))));
 }
+
+// --- Paths ---
+
+fn radiance(origin: vec3f, direction: vec3f) -> vec3f {
+  var ro = origin;
+  var rd = direction;
+  var total = vec3f(0.0);
+  var carried = vec3f(1.0);
+  // Density of the last bounce. 0 means light sampling could not have found this direction.
+  var density = 0.0;
+  var absorb = vec3f(0.0);
+  var wavelength = -1.0;
+
+  for (var bounce = 0u; ; bounce++) {
+    let hit = trace(ro, rd, FAR, false);
+    if (hit.t >= FAR) {
+      var light = sky(rd);
+      if (params.sunChance > 0.0 && dot(rd, params.sunDirection) >= params.sunCos) {
+        light += params.sunRadiance * select(1.0, balance(density, sunDensity()), density > 0.0);
+      }
+      total += limited(carried * light, bounce);
+      break;
+    }
+
+    let prim = primitives[hit.primitive];
+    let shape = normals[hit.primitive];
+    let m = materials[prim.material];
+    let p = ro + rd * hit.t;
+    carried *= exp(-absorb * hit.t);
+
+    if (m.kind == LIGHT) {
+      var w = 1.0;
+      if (density > 0.0) { w = balance(density, lightDensity(hit.primitive, ro, rd, hit.t)); }
+      total += limited(carried * m.color * m.strength * w, bounce);
+      break;
+    }
+    if (bounce >= params.maxBounces) { break; }
+
+    var flat_: vec3f;
+    var n: vec3f;
+    if (prim.kind == SPHERE) {
+      flat_ = normalize(p - prim.a);
+      n = flat_;
+    } else {
+      flat_ = normalize(cross(prim.b, prim.c));
+      n = normalize(shape.n0 * (1.0 - hit.u - hit.v) + shape.n1 * hit.u + shape.n2 * hit.v);
+    }
+    let outside = dot(rd, flat_) < 0.0;
+    if (!outside) { flat_ = -flat_; }
+    if (dot(n, flat_) < 0.0) { n = -n; }
+    // A smoothed normal can point away from the viewer near an edge. Use the true one there.
+    if (dot(n, rd) >= 0.0) { n = flat_; }
+
+    let frame = basis(n);
+    let wo = -rd * frame;
+    let alpha = m.roughness * m.roughness;
+
+    if (m.kind == GLASS) {
+      var ior = m.ior;
+      if (m.dispersion > 0.0) {
+        if (wavelength < 0.0) {
+          wavelength = random();
+          carried *= spectrum(wavelength);
+        }
+        ior += m.dispersion * (0.5 - wavelength);
+      }
+      let eta = select(ior, 1.0 / ior, outside);
+      var h = vec3f(0.0, 0.0, 1.0);
+      if (m.roughness >= SMOOTH) { h = facet(wo, alpha, random2()); }
+      let c = dot(wo, h);
+      var wi: vec3f;
+      if (random() < fresnel(c, eta)) {
+        wi = reflect(-wo, h);
+        if (wi.z <= 0.0) { break; }
+      } else {
+        wi = refract(-wo, h, eta);
+        if (wi.z >= 0.0) { break; }
+      }
+      if (m.roughness >= SMOOTH) { carried /= 1.0 + smith(wi, alpha); }
+      rd = normalize(frame * wi);
+      let inside = (dot(rd, flat_) < 0.0) == outside;
+      absorb = select(vec3f(0.0), -log(clamp(m.color, vec3f(1e-4), vec3f(1.0))), inside);
+      ro = leave(p, flat_, rd);
+      density = 0.0;
+    } else {
+      var s = Surface(m.kind, m.color, alpha);
+      if (m.checker > 0.0) {
+        let cell = vec2i(floor(p.xz / m.checker));
+        if (((cell.x + cell.y) & 1) != 0) { s.color = m.color2; }
+      }
+      if (m.kind == METAL && m.roughness < SMOOTH) {
+        carried *= schlick(s.color, wo.z);
+        rd = normalize(frame * vec3f(-wo.xy, wo.z));
+        density = 0.0;
+      } else {
+        s.alpha = max(alpha, 0.0016);
+        if (params.sampleLights != 0u) {
+          let from_ = leave(p, flat_, flat_);
+          let light = sampleLight(from_);
+          if (light.pdf > 0.0 && dot(light.direction, flat_) > 0.0) {
+            let f = evaluate(s, wo, light.direction * frame);
+            if (f.w > 0.0) {
+              let limit = light.distance * 0.9995;
+              if (trace(from_, light.direction, limit, true).t >= limit) {
+                let w = balance(light.pdf, f.w) / light.pdf;
+                total += limited(carried * f.xyz * light.radiance * w, bounce + 1u);
+              }
+            }
+          }
+        }
+        let wi = sampleSurface(s, wo);
+        let f = evaluate(s, wo, wi);
+        if (f.w <= 0.0) { break; }
+        carried *= f.xyz / f.w;
+        rd = normalize(frame * wi);
+        density = select(0.0, f.w, params.sampleLights != 0u);
+      }
+      if (dot(rd, flat_) <= 0.0) { break; }
+      ro = leave(p, flat_, rd);
+    }
+
+    // Russian roulette: drop dim paths at random, and make the survivors brighter to compensate.
+    if (bounce >= 3u) {
+      let keep = min(0.97, max(carried.x, max(carried.y, carried.z)));
+      if (random() >= keep) { break; }
+      carried /= keep;
+    }
+  }
+  return total;
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= params.size.x || id.y >= params.size.y) { return; }
+  let index = id.y * params.size.x + id.x;
+  rng = hash(index ^ hash(params.seed));
+
+  var sum = vec3f(0.0);
+  for (var i = 0u; i < params.samples; i++) {
+    let jitter = random2() + random2() - 0.5;
+    let uv = (vec2f(id.xy) + jitter) / vec2f(params.size) * 2.0 - 1.0;
+    let through = params.forward
+      + params.right * (uv.x * params.tanHalfFov * params.aspect)
+      - params.up * (uv.y * params.tanHalfFov);
+    let lens = disk(random2()) * params.lensRadius;
+    let offset = params.right * lens.x + params.up * lens.y;
+    let c = radiance(params.origin + offset, normalize(through * params.focus - offset));
+    // One broken sample would otherwise leave a black or white pixel for good.
+    if (all(c >= vec3f(0.0)) && all(c < vec3f(1e9))) { sum += c; }
+  }
+  let before = select(accumulated[index], vec4f(0.0), params.restart != 0u);
+  accumulated[index] = before + vec4f(sum, f32(params.samples));
+}
