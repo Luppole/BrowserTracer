@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>BrowserTracer</title>
+    <meta
+      name="description"
+      content="A path tracer that runs in your browser. Glass, metal and soft shadows, traced live on your own graphics card with WebGPU."
+    />
+    <meta name="theme-color" content="#151412" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main id="stage">
+      <canvas
+        id="view"
+        tabindex="0"
+        role="img"
+        aria-label="Traced scene. Arrow keys turn the camera, plus and minus zoom."
+      ></canvas>
+      <p id="progress" role="status" aria-live="off"></p>
+      <div id="unsupported" hidden>
+        <h1>BrowserTracer needs WebGPU</h1>
+        <p id="reason"></p>
+        <p>
+          <a href="https://github.com/Luppole/BrowserTracer">See pictures of it on GitHub</a>
+        </p>
+      </div>
+    </main>
+    <aside id="panel" aria-label="Settings">
+      <header>
+        <h1>BrowserTracer</h1>
+        <button id="toggle" type="button" aria-expanded="true" aria-controls="settings">
+          Hide
+        </button>
+      </header>
+      <div id="settings">
+        <section>
+          <h2>Scene</h2>
+          <div id="scenes" role="group" aria-label="Scenes"></div>
+          <button id="open" type="button">Open an OBJ model</button>
+          <input id="file" type="file" accept=".obj" hidden />
+        </section>
+        <section id="material" aria-live="polite"></section>
+        <section id="light"><h2>Light</h2></section>
+        <section id="camera"><h2>Camera</h2></section>
+        <section id="quality"><h2>Quality</h2></section>
+        <footer>
+          <button id="save" type="button">Save image</button>
+          <button id="share" type="button">Copy link</button>
+          <a href="https://github.com/Luppole/BrowserTracer">Source</a>
+        </footer>
+        <p id="message" role="status"></p>
+      </div>
+    </aside>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
