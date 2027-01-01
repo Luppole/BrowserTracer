@@ -167,7 +167,8 @@ button[aria-pressed='true'] {
   color: var(--accent);
 }
 
-#open {
+#open,
+#photo {
   width: 100%;
 }
 

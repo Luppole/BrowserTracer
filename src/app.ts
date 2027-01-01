@@ -5,6 +5,7 @@ import { intersectScene } from './scene/intersect';
 import { dot } from './math/vec3';
 import type { CameraState, Material, Scene } from './scene/types';
 import type { Renderer, View } from './gpu/renderer';
+import type { Panorama } from './scene/panorama';
 import { Pacer } from './ui/pacer';
 
 /** How long after the last change the view still counts as moving, in milliseconds. */
@@ -60,6 +61,14 @@ export class App {
     this.selected = null;
     this.renderer.setScene(packScene(scene, this.bvh));
     this.stale = true;
+    this.onChange();
+  }
+
+  /** Lights the scene with a panorama, or with its own sky again when there is none. */
+  setPanorama(panorama: Panorama | null): void {
+    const own = { ...this.scene.environment };
+    this.view.environment = panorama ? { ...own, panorama, sunStrength: 0 } : own;
+    this.changed();
     this.onChange();
   }
 

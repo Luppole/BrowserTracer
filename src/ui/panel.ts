@@ -1,6 +1,7 @@
 import type { App } from '../app';
 import { CURVES } from '../gpu/renderer';
 import { SCENES, modelScene, type SceneId } from '../scene/library';
+import { parseHdr, shrink, studio, type Panorama } from '../scene/panorama';
 import { parseObj, standOnFloor } from '../scene/obj';
 import { MATERIAL_KINDS, type Material, type MaterialKind } from '../scene/types';
 import { fromHex, toHex } from './color';
@@ -60,7 +61,55 @@ export function setUpPanel(app: App, initial: SceneId): void {
   window.addEventListener('drop', (e) => {
     e.preventDefault();
     const dropped = e.dataTransfer?.files[0];
-    if (dropped) void openModel(dropped);
+    if (dropped) void (/\.hdr$/i.test(dropped.name) ? openPhoto(dropped) : openModel(dropped));
+  });
+
+  // --- Sky ---
+  let photo: Panorama | null = null;
+  const skies: Record<string, () => Panorama | null> = {
+    own: () => null,
+    studio: () => studio(),
+    photo: () => photo,
+  };
+  let sky = 'own';
+  const showSky = select(
+    byId('sky'),
+    'Sky',
+    [
+      ['own', 'From the scene'],
+      ['studio', 'Photo studio'],
+      ['photo', 'HDR panorama'],
+    ],
+    () => (app.view.environment.panorama === app.scene.environment.panorama ? 'own' : sky),
+    (choice) => {
+      const panorama = skies[choice]();
+      if (choice !== 'own' && !panorama) {
+        message.textContent = 'Open an HDR panorama first.';
+        showSky();
+        return;
+      }
+      sky = choice;
+      app.setPanorama(panorama);
+    },
+  );
+  refreshers.push(showSky);
+  const openPhoto = async (picture: File) => {
+    message.textContent = `Opening ${picture.name}…`;
+    try {
+      photo = shrink(parseHdr(await picture.arrayBuffer()));
+      sky = 'photo';
+      app.setPanorama(photo);
+      message.textContent = `The scene is now lit by ${picture.name}.`;
+    } catch (error) {
+      const why = error instanceof Error ? error.message : 'Something went wrong.';
+      message.textContent = `Could not open ${picture.name}. ${why}`;
+    }
+  };
+  const photoFile = byId<HTMLInputElement>('photo-file');
+  byId('photo').addEventListener('click', () => photoFile.click());
+  photoFile.addEventListener('change', () => {
+    if (photoFile.files?.[0]) void openPhoto(photoFile.files[0]);
+    photoFile.value = '';
   });
 
   // --- Selected material ---
@@ -131,7 +180,9 @@ export function setUpPanel(app: App, initial: SceneId): void {
     refreshers.push(slider(byId(section), options));
   const degrees = (v: number) => `${Math.round(v)}°`;
   const whole = (v: number) => String(Math.round(v));
-  const environment = (key: 'sunStrength' | 'sunElevation' | 'sunAzimuth' | 'sunSize') => ({
+  const environment = (
+    key: 'sunStrength' | 'sunElevation' | 'sunAzimuth' | 'sunSize' | 'turn' | 'brightness',
+  ) => ({
     get: () => app.view.environment[key],
     set: (value: number) => {
       app.view.environment[key] = value;
@@ -146,6 +197,15 @@ export function setUpPanel(app: App, initial: SceneId): void {
     },
   });
 
+  add('light', { label: 'Sky light', min: 0, max: 4, step: 0.05, ...environment('brightness') });
+  add('light', {
+    label: 'Turn sky',
+    min: -180,
+    max: 180,
+    step: 1,
+    format: degrees,
+    ...environment('turn'),
+  });
   add('light', { label: 'Sun', min: 0, max: 10, step: 0.1, ...environment('sunStrength') });
   add('light', {
     label: 'Height',
