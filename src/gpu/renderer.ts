@@ -4,6 +4,7 @@ import { packPanorama, type Panorama } from '../scene/panorama';
 import type { CameraState, Environment } from '../scene/types';
 import type { Vec3 } from '../math/vec3';
 import displayCode from './display.wgsl?raw';
+import { uploadLayers, type Textures } from './textures';
 import { Smoother, SMOOTH_UNTIL } from './smoother';
 import tracerCode from './pathtracer.wgsl?raw';
 
@@ -22,6 +23,8 @@ export interface View {
   exposure: number;
   curve: number;
 }
+
+const NO_TEXTURES: Textures = { colors: [], data: [] };
 
 /** Direction towards the sun. */
 export function sunDirection(e: Environment): Vec3 {
@@ -46,6 +49,8 @@ export class Renderer {
   /** One for the exact image and one for the smoothed image. */
   private displayGroups: GPUBindGroup[] | null = null;
   private guides: GPUBuffer | null = null;
+  private textures: { source: Textures; layers: GPUTexture[] } | null = null;
+  private readonly sampler: GPUSampler;
   private panorama: { source: Panorama | undefined; buffer: GPUBuffer } | null = null;
   private size = { width: 0, height: 0 };
   private seed = 0;
@@ -63,6 +68,12 @@ export class Renderer {
     this.context = canvas.getContext('webgpu')!;
     this.context.configure({ device, format, alphaMode: 'opaque' });
     const usage = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
+    this.sampler = device.createSampler({
+      addressModeU: 'repeat',
+      addressModeV: 'repeat',
+      magFilter: 'linear',
+      minFilter: 'linear',
+    });
     this.params = device.createBuffer({ size: 192, usage });
     this.display = device.createBuffer({ size: 32, usage });
   }
@@ -94,7 +105,7 @@ export class Renderer {
     return new Renderer(device, canvas, tracer, screen, smoother, format);
   }
 
-  setScene(packed: PackedScene): void {
+  setScene(packed: PackedScene, textures: Textures = NO_TEXTURES): void {
     this.scene?.buffers.forEach((b) => b.destroy());
     const { nodes, primitives, normals, materials, lights, lightCount } = packed;
     const buffers = [nodes, primitives, normals, materials, lights].map((data) => {
@@ -106,6 +117,14 @@ export class Renderer {
       return buffer;
     });
     this.scene = { buffers, lightCount };
+    if (this.textures?.source !== textures) {
+      this.textures?.layers.forEach((t) => t.destroy());
+      const layers = [
+        uploadLayers(this.device, textures.colors, 'rgba8unorm-srgb'),
+        uploadLayers(this.device, textures.data, 'rgba8unorm'),
+      ];
+      this.textures = { source: textures, layers };
+    }
     this.traceGroup = null;
     this.restart();
   }
@@ -156,12 +175,16 @@ export class Renderer {
     this.traceGroup ??= this.device.createBindGroup({
       layout: this.tracer.getBindGroupLayout(0),
       entries: [
-        this.params,
-        this.accumulated,
-        ...this.scene.buffers,
-        this.guides,
-        this.panorama!.buffer,
-      ].map((buffer, binding) => ({ binding, resource: { buffer } })),
+        ...[
+          this.params,
+          this.accumulated,
+          ...this.scene.buffers,
+          this.guides,
+          this.panorama!.buffer,
+        ].map((buffer) => ({ buffer })),
+        ...this.textures!.layers.map((t) => t.createView({ dimension: '2d-array' })),
+        this.sampler,
+      ].map((resource, binding) => ({ binding, resource })),
     });
     this.displayGroups ??= [this.accumulated, this.smoother.output].map((buffer) =>
       this.device.createBindGroup({
