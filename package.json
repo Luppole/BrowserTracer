@@ -1,0 +1,34 @@
+{
+  "name": "browsertracer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A real-time path tracer that runs in your browser, written in TypeScript and WebGPU",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:gpu": "vite build && node e2e/render.mjs",
+    "test:ui": "vite build && node e2e/ui.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@webgpu/types": "^0.1.74",
+    "eslint": "^10.17.0",
+    "playwright": "^1.63.0",
+    "prettier": "^3.10.3",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.79.0",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Luppole/BrowserTracer.git"
+  }
+}
