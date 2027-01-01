@@ -70,7 +70,7 @@ describe('standOnFloor', () => {
   it('rests the model on the floor at the requested size, ignoring loose points', () => {
     const loose: Vec3 = [900, 900, 900];
     const mesh = parseObj(`v 10 5 10\nv 14 5 10\nv 10 7 10\nv ${loose.join(' ')}\nf 1 2 3`);
-    const { min, max } = bounds(standOnFloor(mesh, 2).positions.slice(0, 3));
+    const { min, max } = bounds(standOnFloor([mesh], 2)[0].positions.slice(0, 3));
     expect(min).toEqual([-1, 0, 0]);
     expect(max).toEqual([1, 1, 0]);
   });
