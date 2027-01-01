@@ -2,6 +2,7 @@ import { seededRandom } from '../math/random';
 import type { Vec3 } from '../math/vec3';
 import { SceneBuilder } from './builder';
 import { box, diamond, torusKnot, type Mesh } from './mesh';
+import { studio } from './panorama';
 import type { Scene } from './types';
 
 const FLOOR = 60;
@@ -187,6 +188,28 @@ function marbles(): Scene {
   );
 }
 
+function photoStudio(): Scene {
+  const b = new SceneBuilder();
+  const ground = b.material('Floor', 'plastic', [0.055, 0.057, 0.065], { roughness: 0.3 });
+  const chrome = b.material('Chrome knot', 'metal', [0.93, 0.93, 0.94], { roughness: 0.05 });
+  const copper = b.material('Brushed copper', 'metal', [0.95, 0.48, 0.3], { roughness: 0.34 });
+  const blue = b.material('Blue glass', 'glass', [0.18, 0.5, 0.86], { ior: 1.5 });
+  const frosted = b.material('Frosted glass', 'glass', [0.97, 0.99, 1], { roughness: 0.32 });
+  const lacquer = b.material('Red lacquer', 'plastic', [0.6, 0.02, 0.025], { roughness: 0.06 });
+  floor(b, ground);
+  b.mesh(torusKnot(3, 2, 0.95, 0.2, 360, 32), chrome, { position: [0, 1.62, -0.3] });
+  b.sphere([-2.35, 0.85, 0.1], 0.85, copper);
+  b.sphere([2.3, 0.8, 0.2], 0.8, blue);
+  b.sphere([-0.95, 0.42, 1.6], 0.42, frosted);
+  b.sphere([0.9, 0.5, 1.5], 0.5, lacquer);
+  return b.build(
+    'Studio',
+    { panorama: studio() },
+    { target: [0, 1.15, 0], distance: 9, yaw: 0, pitch: 0.14, fov: 34, aperture: 0.05, focus: 8.4 },
+    { bounces: 10 },
+  );
+}
+
 /** Stands a loaded model on a studio floor. The mesh should already be about two units in size. */
 export function modelScene(name: string, mesh: Mesh): Scene {
   const b = new SceneBuilder();
@@ -222,7 +245,7 @@ function furnace(): Scene {
   );
 }
 
-export const SCENES = { golden: knot, cornell, diamonds, marbles } as const;
+export const SCENES = { golden: knot, cornell, diamonds, marbles, studio: photoStudio } as const;
 export const TEST_SCENES = { furnace } as const;
 export type SceneId = keyof typeof SCENES;
 

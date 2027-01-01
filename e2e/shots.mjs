@@ -31,6 +31,8 @@ try {
         app.load(scenes[scene]());
         app.resolution = 1;
         app.fit();
+        // Smoothing every frame costs time here, and only the last one is saved.
+        app.view.smooth = false;
         app.targetSamples = samples;
         await new Promise((resolve) => {
           const timer = setInterval(() => {
@@ -39,6 +41,7 @@ try {
             resolve();
           }, 50);
         });
+        app.view.smooth = true;
         const blob = await app.saveImage();
         return new Promise((resolve) => {
           const reader = new window.FileReader();
