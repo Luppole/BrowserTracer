@@ -1,4 +1,5 @@
 import type { Vec3 } from '../math/vec3';
+import type { Panorama } from './panorama';
 
 /** The order is the numeric code the shader uses. */
 export const MATERIAL_KINDS = ['matte', 'metal', 'glass', 'plastic', 'light'] as const;
@@ -52,6 +53,12 @@ export interface Environment {
   sunColor: Vec3;
   /** Angular diameter in degrees. A larger sun casts softer shadows. */
   sunSize: number;
+  /** Replaces the three sky colours. */
+  panorama?: Panorama;
+  /** Degrees to turn the panorama around the vertical axis. */
+  turn: number;
+  /** Multiplies the sky or panorama, but not the sun. */
+  brightness: number;
 }
 
 export interface CameraState {
