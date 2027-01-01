@@ -11,7 +11,9 @@ struct Params {
   skyHorizon: vec3f, clampTo: f32,
   ground: vec3f, sampleLights: u32,
   size: vec2u, seed: u32, samples: u32,
-  maxBounces: u32, restart: u32, pad0: u32, pad1: u32,
+  maxBounces: u32, restart: u32, panorama: vec2u,
+  // The chances add up to 1 when there is any light to aim at.
+  panoramaTurn: f32, panoramaChance: f32, lampChance: f32, skyBrightness: f32,
 }
 
 struct Node { lo: vec3f, first: u32, hi: vec3f, count: u32 }
@@ -41,6 +43,8 @@ struct Light { primitive: u32, cumulative: f32, chance: f32, pad: f32 }
 @group(0) @binding(4) var<storage, read> normals: array<Normals>;
 @group(0) @binding(5) var<storage, read> materials: array<Material>;
 @group(0) @binding(6) var<storage, read> lights: array<Light>;
+// Pixels with the running share of their row's light in w, then the running share of each row in x.
+@group(0) @binding(8) var<storage, read> panorama: array<vec4f>;
 @group(0) @binding(7) var<storage, read_write> guides: array<Guide>;
 
 const PI = 3.14159265359;
@@ -278,7 +282,73 @@ fn spectrum(t: f32) -> vec3f {
 
 // --- Light ---
 
-fn sky(d: vec3f) -> vec3f {
+fn panoramaPixel(x: i32, y: i32) -> vec3f {
+  let size = vec2i(params.panorama);
+  return panorama[clamp(y, 0, size.y - 1) * size.x + ((x % size.x) + size.x) % size.x].xyz;
+}
+
+/// Position on the panorama, from 0 to 1, that a direction points at.
+fn toPanorama(d: vec3f) -> vec2f {
+  return vec2f(
+    fract(atan2(d.x, d.z) / (2.0 * PI) + 0.5 + params.panoramaTurn),
+    acos(clamp(d.y, -1.0, 1.0)) / PI,
+  );
+}
+
+/// Chance density with which `samplePanorama` picks a direction.
+fn panoramaDensity(d: vec3f) -> f32 {
+  let size = params.panorama;
+  let p = min(vec2u(toPanorama(d) * vec2f(size)), size - 1u);
+  let i = p.y * size.x + p.x;
+  let row = size.x * size.y + p.y;
+  var share = panorama[i].w;
+  if (p.x > 0u) { share -= panorama[i - 1u].w; }
+  var rowShare = panorama[row].x;
+  if (p.y > 0u) { rowShare -= panorama[row - 1u].x; }
+  let step = PI / f32(size.y);
+  let area = (cos(f32(p.y) * step) - cos(f32(p.y + 1u) * step)) * 2.0 * PI / f32(size.x);
+  return params.panoramaChance * share * rowShare / area;
+}
+
+fn samplePanorama() -> vec3f {
+  let size = params.panorama;
+  let rows = size.x * size.y;
+  var pick = random();
+  var low = 0u;
+  var high = size.y - 1u;
+  while (low < high) {
+    let middle = (low + high) / 2u;
+    if (panorama[rows + middle].x > pick) { high = middle; } else { low = middle + 1u; }
+  }
+  let y = low;
+  pick = random();
+  low = 0u;
+  high = size.x - 1u;
+  while (low < high) {
+    let middle = (low + high) / 2u;
+    if (panorama[y * size.x + middle].w > pick) { high = middle; } else { low = middle + 1u; }
+  }
+  let u = random2();
+  let angle = ((f32(low) + u.x) / f32(size.x) - 0.5 - params.panoramaTurn) * 2.0 * PI;
+  let step = PI / f32(size.y);
+  let c = mix(cos(f32(y) * step), cos(f32(y + 1u) * step), u.y);
+  let s = sqrt(max(0.0, 1.0 - c * c));
+  return vec3f(s * sin(angle), c, s * cos(angle));
+}
+
+fn sky(d: vec3f) -> vec3f { return skyColor(d) * params.skyBrightness; }
+
+fn skyColor(d: vec3f) -> vec3f {
+  if (params.panorama.x > 0u) {
+    let p = toPanorama(d) * vec2f(params.panorama) - 0.5;
+    let i = vec2i(floor(p));
+    let f = fract(p);
+    return mix(
+      mix(panoramaPixel(i.x, i.y), panoramaPixel(i.x + 1, i.y), f.x),
+      mix(panoramaPixel(i.x, i.y + 1), panoramaPixel(i.x + 1, i.y + 1), f.x),
+      f.y,
+    );
+  }
   if (d.y < 0.0) { return mix(params.skyHorizon, params.ground, smoothstep(0.0, 0.08, -d.y)); }
   return mix(params.skyHorizon, params.skyTop, pow(d.y, 0.55));
 }
@@ -287,7 +357,7 @@ fn sunDensity() -> f32 { return params.sunChance / (2.0 * PI * (1.0 - params.sun
 
 /// Chance density with which `sampleLight` picks a direction towards this point on a light.
 fn lightDensity(index: u32, ro: vec3f, rd: vec3f, t: f32) -> f32 {
-  let chance = normals[index].lightChance * (1.0 - params.sunChance);
+  let chance = normals[index].lightChance * params.lampChance;
   let p = primitives[index];
   if (p.kind == SPHERE) {
     let oc = p.a - ro;
@@ -304,11 +374,19 @@ struct LightSample { direction: vec3f, distance: f32, radiance: vec3f, pdf: f32 
 
 fn sampleLight(ro: vec3f) -> LightSample {
   var out = LightSample(vec3f(0.0), 0.0, vec3f(0.0), 0.0);
-  if (random() < params.sunChance) {
+  let which = random();
+  if (which < params.sunChance) {
     out.direction = basis(params.sunDirection) * cone(random2(), 1.0 - params.sunCos);
     out.distance = FAR;
     out.radiance = params.sunRadiance;
     out.pdf = sunDensity();
+    return out;
+  }
+  if (which < params.sunChance + params.panoramaChance) {
+    out.direction = samplePanorama();
+    out.distance = FAR;
+    out.radiance = sky(out.direction);
+    out.pdf = panoramaDensity(out.direction);
     return out;
   }
   if (params.lightCount == 0u) { return out; }
@@ -386,6 +464,9 @@ fn radiance(origin: vec3f, direction: vec3f) -> vec3f {
     if (hit.t >= FAR) {
       note(tint, vec3f(0.0), 1000.0);
       var light = sky(rd);
+      if (density > 0.0 && params.panoramaChance > 0.0) {
+        light *= balance(density, panoramaDensity(rd));
+      }
       if (params.sunChance > 0.0 && dot(rd, params.sunDirection) >= params.sunCos) {
         light += params.sunRadiance * select(1.0, balance(density, sunDensity()), density > 0.0);
       }

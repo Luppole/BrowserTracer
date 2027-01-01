@@ -93,6 +93,8 @@ export class SceneBuilder {
         sunStrength: 0,
         sunColor: [1, 1, 1],
         sunSize: 2,
+        turn: 0,
+        brightness: 1,
         ...environment,
       },
       camera: {

@@ -84,6 +84,22 @@ try {
   await upload('broken.obj', 'hello');
   await page.waitForSelector('text=The file has no faces.');
   check('a broken model is explained', true);
+
+  const picture = (name, header, body) =>
+    page.setInputFiles('#photo-file', {
+      name,
+      mimeType: 'image/vnd.radiance',
+      buffer: Buffer.concat([Buffer.from(header), Buffer.from(body)]),
+    });
+  const blue = Array.from({ length: 4 * 2 }, () => [20, 40, 128, 129]).flat();
+  await picture('blue.hdr', '#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n', blue);
+  await page.waitForSelector('text=The scene is now lit by blue.hdr.');
+  check('an HDR panorama lights the scene', (await page.inputValue('#sky select')) === 'photo');
+  await picture('broken.hdr', 'hello\n', []);
+  await page.waitForSelector('text=This is not a Radiance HDR file.');
+  await page.selectOption('#sky select', 'own');
+  const left = await page.evaluate(() => !!window.browserTracer.app.view.environment.panorama);
+  check('the scene gets its own sky back', !left);
   await page.screenshot({ path: `${output}ui.png` });
   await page.close();
 

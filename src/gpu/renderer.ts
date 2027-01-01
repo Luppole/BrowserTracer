@@ -1,5 +1,6 @@
 import { cameraFrame } from '../scene/camera';
 import type { PackedScene } from '../scene/pack';
+import { packPanorama, type Panorama } from '../scene/panorama';
 import type { CameraState, Environment } from '../scene/types';
 import type { Vec3 } from '../math/vec3';
 import displayCode from './display.wgsl?raw';
@@ -45,6 +46,7 @@ export class Renderer {
   /** One for the exact image and one for the smoothed image. */
   private displayGroups: GPUBindGroup[] | null = null;
   private guides: GPUBuffer | null = null;
+  private panorama: { source: Panorama | undefined; buffer: GPUBuffer } | null = null;
   private size = { width: 0, height: 0 };
   private seed = 0;
 
@@ -61,7 +63,7 @@ export class Renderer {
     this.context = canvas.getContext('webgpu')!;
     this.context.configure({ device, format, alphaMode: 'opaque' });
     const usage = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
-    this.params = device.createBuffer({ size: 176, usage });
+    this.params = device.createBuffer({ size: 192, usage });
     this.display = device.createBuffer({ size: 32, usage });
   }
 
@@ -150,11 +152,16 @@ export class Renderer {
     if (samples > 0) this.writeParams(view, samples, size);
     this.writeDisplay(view, size);
 
+    this.loadPanorama(view.environment.panorama);
     this.traceGroup ??= this.device.createBindGroup({
       layout: this.tracer.getBindGroupLayout(0),
-      entries: [this.params, this.accumulated, ...this.scene.buffers, this.guides].map(
-        (buffer, binding) => ({ binding, resource: { buffer } }),
-      ),
+      entries: [
+        this.params,
+        this.accumulated,
+        ...this.scene.buffers,
+        this.guides,
+        this.panorama!.buffer,
+      ].map((buffer, binding) => ({ binding, resource: { buffer } })),
     });
     this.displayGroups ??= [this.accumulated, this.smoother.output].map((buffer) =>
       this.device.createBindGroup({
@@ -218,8 +225,21 @@ export class Renderer {
     };
   }
 
+  private loadPanorama(source: Panorama | undefined): void {
+    if (this.panorama && this.panorama.source === source) return;
+    this.panorama?.buffer.destroy();
+    const data = source ? packPanorama(source) : new ArrayBuffer(16);
+    const buffer = this.device.createBuffer({
+      size: data.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.device.queue.writeBuffer(buffer, 0, data);
+    this.panorama = { source, buffer };
+    this.traceGroup = null;
+  }
+
   private writeParams(view: View, samples: number, size: { width: number; height: number }): void {
-    const data = new ArrayBuffer(176);
+    const data = new ArrayBuffer(192);
     const f = new Float32Array(data);
     const u = new Uint32Array(data);
     const { camera, environment: e } = view;
@@ -229,7 +249,10 @@ export class Renderer {
     const sunCos = Math.cos((e.sunSize * Math.PI) / 360);
     const sunIsUp = e.sunStrength > 0;
     const perAngle = e.sunStrength / (2 * Math.PI * (1 - sunCos));
-    const sunChance = !sunIsUp ? 0 : this.scene!.lightCount > 0 ? 0.5 : 1;
+    // Divide the attention evenly over the kinds of light that the scene has.
+    const kinds = [sunIsUp, e.panorama !== undefined, this.scene!.lightCount > 0];
+    const share = 1 / Math.max(1, kinds.filter(Boolean).length);
+    const [sunChance, panoramaChance, lampChance] = kinds.map((there) => (there ? share : 0));
 
     row(0, origin, camera.aperture);
     row(1, right, camera.focus);
@@ -244,6 +267,8 @@ export class Renderer {
     u[35] = view.sampleLights ? 1 : 0;
     u.set([size.width, size.height, this.seed++, samples], 36);
     u.set([view.bounces, this.samples === 0 ? 1 : 0], 40);
+    u.set([e.panorama?.width ?? 0, e.panorama?.height ?? 0], 42);
+    f.set([e.turn / 360, panoramaChance, lampChance, e.brightness], 44);
     this.device.queue.writeBuffer(this.params, 0, data);
   }
 
