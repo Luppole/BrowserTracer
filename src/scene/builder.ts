@@ -68,6 +68,7 @@ export class SceneBuilder {
         type: 'triangle',
         positions: [points[a], points[b], points[c]],
         normals: smooth ? [smooth[a], smooth[b], smooth[c]] : [face, face, face],
+        uvs: mesh.uvs && [mesh.uvs[a], mesh.uvs[b], mesh.uvs[c]],
         material,
       });
     }
