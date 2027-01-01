@@ -85,6 +85,33 @@ try {
   await page.waitForSelector('text=The file has no faces.');
   check('a broken model is explained', true);
 
+  // A single triangle with a one-pixel red texture.
+  const corners = Buffer.from(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1).buffer);
+  const pixel =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+  const gltf = {
+    asset: { version: '2.0' },
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, material: 0 }] }],
+    materials: [{ name: 'Red', pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
+    textures: [{ source: 0 }],
+    images: [{ uri: `data:image/png;base64,${pixel}` }],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 0, byteOffset: 36, componentType: 5126, count: 3, type: 'VEC2' },
+    ],
+    bufferViews: [{ buffer: 0, byteLength: 60 }],
+    buffers: [{ uri: `data:;base64,${corners.toString('base64')}`, byteLength: 60 }],
+  };
+  await upload('flag.gltf', JSON.stringify(gltf));
+  await page.waitForSelector('text=flag.gltf: 1 triangle');
+  const texture = await page.evaluate(() => {
+    const { scene } = window.browserTracer.app;
+    return [scene.textures.colors[0].width, scene.materials[0].maps.color];
+  });
+  check('a glTF model opens with its texture', texture.join() === '1,0');
+
   const picture = (name, header, body) =>
     page.setInputFiles('#photo-file', {
       name,
@@ -98,8 +125,11 @@ try {
   await picture('broken.hdr', 'hello\n', []);
   await page.waitForSelector('text=This is not a Radiance HDR file.');
   await page.selectOption('#sky select', 'own');
-  const left = await page.evaluate(() => !!window.browserTracer.app.view.environment.panorama);
-  check('the scene gets its own sky back', !left);
+  const own = await page.evaluate(() => {
+    const { view, scene } = window.browserTracer.app;
+    return view.environment.panorama === scene.environment.panorama;
+  });
+  check('the scene gets its own sky back', own);
   await page.screenshot({ path: `${output}ui.png` });
   await page.close();
 
