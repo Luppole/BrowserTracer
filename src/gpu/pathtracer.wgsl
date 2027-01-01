@@ -75,3 +75,118 @@ fn random2() -> vec2f {
   let x = random();
   return vec2f(x, random());
 }
+
+// --- Geometry ---
+
+fn basis(n: vec3f) -> mat3x3f {
+  let s = select(-1.0, 1.0, n.z >= 0.0);
+  let a = -1.0 / (s + n.z);
+  let b = n.x * n.y * a;
+  return mat3x3f(
+    vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x),
+    vec3f(b, s + n.y * n.y * a, -n.y),
+    n,
+  );
+}
+
+fn disk(u: vec2f) -> vec2f {
+  let r = sqrt(u.x);
+  let a = 2.0 * PI * u.y;
+  return r * vec2f(cos(a), sin(a));
+}
+
+/// Uniform direction inside a cone around +z. `spread` is 1 - cos(half angle).
+fn cone(u: vec2f, spread: f32) -> vec3f {
+  let h = u.x * spread;
+  let r = sqrt(max(0.0, h * (2.0 - h)));
+  let a = 2.0 * PI * u.y;
+  return vec3f(r * cos(a), r * sin(a), 1.0 - h);
+}
+
+struct Hit { t: f32, primitive: u32, u: f32, v: f32 }
+
+fn hitSphere(center: vec3f, radius: f32, ro: vec3f, rd: vec3f) -> f32 {
+  let oc = center - ro;
+  let b = dot(oc, rd);
+  let away = oc - b * rd;
+  let disc = radius * radius - dot(away, away);
+  if (disc < 0.0) { return FAR; }
+  let root = sqrt(disc);
+  if (b - root > 1e-5) { return b - root; }
+  if (b + root > 1e-5) { return b + root; }
+  return FAR;
+}
+
+fn hitPrimitive(index: u32, ro: vec3f, rd: vec3f, best: ptr<function, Hit>) -> bool {
+  let p = primitives[index];
+  if (p.kind == SPHERE) {
+    let t = hitSphere(p.a, p.b.x, ro, rd);
+    if (t >= (*best).t) { return false; }
+    *best = Hit(t, index, 0.0, 0.0);
+    return true;
+  }
+  let h = cross(rd, p.c);
+  let det = dot(p.b, h);
+  if (det == 0.0) { return false; }
+  let inv = 1.0 / det;
+  let s = ro - p.a;
+  let u = dot(s, h) * inv;
+  let q = cross(s, p.b);
+  let v = dot(rd, q) * inv;
+  let t = dot(p.c, q) * inv;
+  if (u < 0.0 || v < 0.0 || u + v > 1.0 || t <= 1e-5 || t >= (*best).t) { return false; }
+  *best = Hit(t, index, u, v);
+  return true;
+}
+
+fn hitBox(lo: vec3f, hi: vec3f, ro: vec3f, inv: vec3f, limit: f32) -> f32 {
+  let a = (lo - ro) * inv;
+  let b = (hi - ro) * inv;
+  let n = min(a, b);
+  let f = max(a, b);
+  let near = max(max(n.x, n.y), max(n.z, 0.0));
+  let far = min(min(f.x, f.y), min(f.z, limit));
+  return select(FAR, near, near <= far * 1.000001);
+}
+
+/// Closest hit nearer than `limit`. With `any` set it stops at the first one it finds.
+fn trace(ro: vec3f, rd: vec3f, limit: f32, any: bool) -> Hit {
+  var best = Hit(limit, 0u, 0.0, 0.0);
+  let safe = select(rd, vec3f(1e-12), abs(rd) < vec3f(1e-12));
+  let inv = 1.0 / safe;
+  var stack: array<u32, STACK>;
+  var top = 0;
+  var index = 0u;
+  if (hitBox(nodes[0].lo, nodes[0].hi, ro, inv, limit) >= FAR) { return best; }
+  loop {
+    let node = nodes[index];
+    if (node.count > 0u) {
+      for (var i = 0u; i < node.count; i++) {
+        if (hitPrimitive(node.first + i, ro, rd, &best) && any) { return best; }
+      }
+    } else {
+      let left = node.first;
+      let a = hitBox(nodes[left].lo, nodes[left].hi, ro, inv, best.t);
+      let b = hitBox(nodes[left + 1u].lo, nodes[left + 1u].hi, ro, inv, best.t);
+      if (a < FAR || b < FAR) {
+        // Visit the nearer child first. It often rules the other one out.
+        index = select(left + 1u, left, a <= b);
+        if (a < FAR && b < FAR) {
+          stack[top] = select(left, left + 1u, a <= b);
+          top++;
+        }
+        continue;
+      }
+    }
+    if (top == 0) { break; }
+    top--;
+    index = stack[top];
+  }
+  return best;
+}
+
+/// Moves a point off the surface, so that the next ray does not hit the same spot again.
+fn leave(p: vec3f, n: vec3f, direction: vec3f) -> vec3f {
+  let size = max(1.0, max(abs(p.x), max(abs(p.y), abs(p.z))));
+  return p + n * select(-1.0, 1.0, dot(direction, n) > 0.0) * size * 2e-5;
+}
