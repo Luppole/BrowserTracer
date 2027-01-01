@@ -19,16 +19,25 @@ struct Params {
 struct Node { lo: vec3f, first: u32, hi: vec3f, count: u32 }
 
 // Sphere: a = center, b.x = radius. Triangle: a = corner, b and c = edges.
-struct Primitive { a: vec3f, kind: u32, b: vec3f, material: u32, c: vec3f, pad: u32 }
+struct Primitive { a: vec3f, kind: u32, b: vec3f, material: u32, c: vec3f, seeThrough: u32 }
 
 // The chance that a light is picked sits beside the first normal. It is 0 for everything else.
-struct Normals { n0: vec3f, lightChance: f32, n1: vec3f, pad1: f32, n2: vec3f, pad2: f32 }
+// Texture positions of the corners are in uv01, and in u2 and v2.
+struct Normals {
+  n0: vec3f, lightChance: f32,
+  n1: vec3f, u2: f32,
+  n2: vec3f, v2: f32,
+  uv01: vec4f,
+}
 
 struct Material {
   color: vec3f, kind: u32,
   color2: vec3f, checker: f32,
   roughness: f32, ior: f32, dispersion: f32, strength: f32,
-  pad: vec4f,
+  glow: vec3f, metalness: f32,
+  // Texture layers, or -1 for none.
+  colorMap: i32, surfaceMap: i32, normalMap: i32, glowMap: i32,
+  cutoff: f32, opacity: f32, bump: f32, pad: f32,
 }
 
 // What the camera sees first, summed over the samples. It steers the filter in `smooth.wgsl`.
@@ -46,6 +55,10 @@ struct Light { primitive: u32, cumulative: f32, chance: f32, pad: f32 }
 // Pixels with the running share of their row's light in w, then the running share of each row in x.
 @group(0) @binding(8) var<storage, read> panorama: array<vec4f>;
 @group(0) @binding(7) var<storage, read_write> guides: array<Guide>;
+
+@group(0) @binding(9) var colorTextures: texture_2d_array<f32>;
+@group(0) @binding(10) var dataTextures: texture_2d_array<f32>;
+@group(0) @binding(11) var repeating: sampler;
 
 const PI = 3.14159265359;
 const FAR = 1e30;
@@ -125,6 +138,22 @@ fn hitSphere(center: vec3f, radius: f32, ro: vec3f, rd: vec3f) -> f32 {
   return FAR;
 }
 
+fn textureUv(index: u32, u: f32, v: f32) -> vec2f {
+  let n = normals[index];
+  return n.uv01.xy * (1.0 - u - v) + n.uv01.zw * u + vec2f(n.u2, n.v2) * v;
+}
+
+/// Whether light passes a surface here: always in the holes of a cut-out, by chance in tinted film.
+fn passes(index: u32, u: f32, v: f32) -> bool {
+  let m = materials[primitives[index].material];
+  var opacity = m.opacity;
+  if (m.colorMap >= 0) {
+    opacity *= textureSampleLevel(colorTextures, repeating, textureUv(index, u, v), m.colorMap, 0.0).a;
+  }
+  if (m.cutoff >= 0.0) { return opacity < m.cutoff; }
+  return random() >= opacity;
+}
+
 fn hitPrimitive(index: u32, ro: vec3f, rd: vec3f, best: ptr<function, Hit>) -> bool {
   let p = primitives[index];
   if (p.kind == SPHERE) {
@@ -143,6 +172,7 @@ fn hitPrimitive(index: u32, ro: vec3f, rd: vec3f, best: ptr<function, Hit>) -> b
   let v = dot(rd, q) * inv;
   let t = dot(p.c, q) * inv;
   if (u < 0.0 || v < 0.0 || u + v > 1.0 || t <= 1e-5 || t >= (*best).t) { return false; }
+  if (p.seeThrough != 0u && passes(index, u, v)) { return false; }
   *best = Hit(t, index, u, v);
   return true;
 }
@@ -197,6 +227,25 @@ fn trace(ro: vec3f, rd: vec3f, limit: f32, any: bool) -> Hit {
 fn leave(p: vec3f, n: vec3f, direction: vec3f) -> vec3f {
   let size = max(1.0, max(abs(p.x), max(abs(p.y), abs(p.z))));
   return p + n * select(-1.0, 1.0, dot(direction, n) > 0.0) * size * 2e-5;
+}
+
+/// Tilts a smooth normal by a normal texture. The texture's axes follow from the corner positions.
+fn bumped(n: vec3f, prim: Primitive, shape: Normals, m: Material, uv: vec2f) -> vec3f {
+  let d1 = shape.uv01.zw - shape.uv01.xy;
+  let d2 = vec2f(shape.u2, shape.v2) - shape.uv01.xy;
+  let area = d1.x * d2.y - d1.y * d2.x;
+  // The directions in which u and v grow on the surface.
+  let alongU = (prim.b * d2.y - prim.c * d1.y) * sign(area);
+  let alongV = (prim.c * d1.x - prim.b * d2.x) * sign(area);
+  let t = alongU - n * dot(n, alongU);
+  let size = length(t);
+  if (area == 0.0 || size < 1e-20) { return n; }
+  let x = t / size;
+  // Green points up in the picture, which is against the direction of v.
+  var y = cross(n, x);
+  if (dot(y, alongV) > 0.0) { y = -y; }
+  let tilt = textureSampleLevel(dataTextures, repeating, uv, m.normalMap, 0.0).xyz * 2.0 - 1.0;
+  return normalize(x * tilt.x * m.bump + y * tilt.y * m.bump + n * max(tilt.z, 0.05));
 }
 
 // --- Surfaces. Directions are in a local frame where +z is the normal. ---
@@ -476,7 +525,7 @@ fn radiance(origin: vec3f, direction: vec3f) -> vec3f {
 
     let prim = primitives[hit.primitive];
     let shape = normals[hit.primitive];
-    let m = materials[prim.material];
+    var m = materials[prim.material];
     let p = ro + rd * hit.t;
     let dimmed = exp(-absorb * hit.t);
     carried *= dimmed;
@@ -500,12 +549,38 @@ fn radiance(origin: vec3f, direction: vec3f) -> vec3f {
     } else {
       flat_ = normalize(cross(prim.b, prim.c));
       n = normalize(shape.n0 * (1.0 - hit.u - hit.v) + shape.n1 * hit.u + shape.n2 * hit.v);
+      let uv = textureUv(hit.primitive, hit.u, hit.v);
+      if (m.normalMap >= 0) { n = bumped(n, prim, shape, m, uv); }
+      if (m.colorMap >= 0) {
+        m.color *= textureSampleLevel(colorTextures, repeating, uv, m.colorMap, 0.0).rgb;
+      }
+      if (m.surfaceMap >= 0) {
+        let surface = textureSampleLevel(dataTextures, repeating, uv, m.surfaceMap, 0.0);
+        m.roughness *= surface.g;
+        m.metalness *= surface.b;
+      }
+      if (m.glowMap >= 0) {
+        m.glow *= textureSampleLevel(colorTextures, repeating, uv, m.glowMap, 0.0).rgb;
+      }
     }
     let outside = dot(rd, flat_) < 0.0;
     if (!outside) { flat_ = -flat_; }
     if (dot(n, flat_) < 0.0) { n = -n; }
     // A smoothed normal can point away from the viewer near an edge. Use the true one there.
     if (dot(n, rd) >= 0.0) { n = flat_; }
+
+    // Nothing aims at glowing surfaces, so all of their light counts here.
+    total += limited(carried * m.glow, bounce);
+    // A surface that is partly metal acts as metal for a matching share of the paths.
+    if (m.kind == PLASTIC && m.metalness > 0.0 && random() < m.metalness) { m.kind = METAL; }
+
+    // A smoothed or bumped normal can mirror the view into the surface, which would look black.
+    // Tilt it just enough for the reflection to clear the surface.
+    if (m.kind != GLASS) {
+      let mirrored = reflect(rd, n);
+      let height = dot(mirrored, flat_);
+      if (height < 0.01) { n = normalize(normalize(mirrored + flat_ * (0.01 - height)) - rd); }
+    }
 
     let frame = basis(n);
     let wo = -rd * frame;
