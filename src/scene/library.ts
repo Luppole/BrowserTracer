@@ -3,7 +3,8 @@ import type { Vec3 } from '../math/vec3';
 import { SceneBuilder } from './builder';
 import { box, diamond, torusKnot, type Mesh } from './mesh';
 import { studio } from './panorama';
-import type { Scene } from './types';
+import type { Textures } from '../gpu/textures';
+import type { Material, Scene } from './types';
 
 const FLOOR = 60;
 
@@ -210,18 +211,36 @@ function photoStudio(): Scene {
   );
 }
 
-/** Stands a loaded model on a studio floor. The mesh should already be about two units in size. */
-export function modelScene(name: string, mesh: Mesh): Scene {
+/** The look of models that bring no materials of their own. */
+export const CLAY: Material = {
+  name: 'Model',
+  kind: 'plastic',
+  color: [0.7, 0.33, 0.2],
+  roughness: 0.3,
+  ior: 1.5,
+  dispersion: 0,
+  strength: 1,
+};
+
+/** Stands a loaded model on a studio floor. It should already be about two units in size. */
+export function modelScene(
+  name: string,
+  parts: readonly { mesh: Mesh; material: number }[],
+  materials: readonly Material[],
+  textures?: Textures,
+): Scene {
   const b = new SceneBuilder();
-  const ground = b.material('Floor', 'plastic', [0.5, 0.49, 0.47], { roughness: 0.4 });
-  const body = b.material('Model', 'plastic', [0.7, 0.33, 0.2], { roughness: 0.3 });
+  b.materials.push(...materials);
+  const ground = b.material('Floor', 'plastic', [0.16, 0.16, 0.17], { roughness: 0.35 });
   floor(b, ground);
-  b.mesh(mesh, body);
-  return b.build(
+  for (const { mesh, material } of parts) b.mesh(mesh, material);
+  const scene = b.build(
     name,
-    { ...dusk, sunElevation: 38, sunAzimuth: 50, sunStrength: 3, sunSize: 5 },
-    { target: [0, 0.9, 0], distance: 6.5, yaw: 0.4, pitch: 0.25 },
+    { panorama: studio() },
+    { target: [0, 0.95, 0], distance: 4.8, yaw: 0.4, pitch: 0.2 },
+    { bounces: 10, exposure: 0.3 },
   );
+  return { ...scene, textures };
 }
 
 /**

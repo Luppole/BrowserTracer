@@ -43,19 +43,13 @@ function smoothNormals(positions: Vec3[], indices: number[]): Vec3[] {
   return sums.map(normalize);
 }
 
-/** Scales and moves a mesh so that it stands on the floor, `size` units across its longest side. */
-export function standOnFloor(mesh: Mesh, size: number): Mesh {
-  const used = [...new Set(mesh.indices)].map((i) => mesh.positions[i]);
+/** Scales and moves meshes together, so that they stand on the floor, `size` across the longest side. */
+export function standOnFloor<T extends Mesh[]>(meshes: T, size: number): T {
+  const used = meshes.flatMap((m) => [...new Set(m.indices)].map((i) => m.positions[i]));
   const { min, max } = bounds(used);
   const s = size / (Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2]) || 1);
   const cx = (min[0] + max[0]) / 2;
   const cz = (min[2] + max[2]) / 2;
-  return {
-    ...mesh,
-    positions: mesh.positions.map((p): Vec3 => [
-      (p[0] - cx) * s,
-      (p[1] - min[1]) * s,
-      (p[2] - cz) * s,
-    ]),
-  };
+  const move = (p: Vec3): Vec3 => [(p[0] - cx) * s, (p[1] - min[1]) * s, (p[2] - cz) * s];
+  return meshes.map((mesh) => ({ ...mesh, positions: mesh.positions.map(move) })) as T;
 }

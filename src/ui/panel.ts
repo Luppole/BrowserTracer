@@ -1,9 +1,11 @@
 import type { App } from '../app';
 import { CURVES } from '../gpu/renderer';
-import { SCENES, modelScene, type SceneId } from '../scene/library';
+import { CLAY, SCENES, modelScene, type SceneId } from '../scene/library';
 import { parseHdr, shrink, studio, type Panorama } from '../scene/panorama';
+import { parseGltf } from '../scene/gltf';
+import { decodeImages } from '../gpu/textures';
 import { parseObj, standOnFloor } from '../scene/obj';
-import { MATERIAL_KINDS, type Material, type MaterialKind } from '../scene/types';
+import { MATERIAL_KINDS, type Material, type MaterialKind, type Scene } from '../scene/types';
 import { fromHex, toHex } from './color';
 import { color, select, slider, type SliderOptions } from './controls';
 import { encodeLink } from './link';
@@ -41,11 +43,25 @@ export function setUpPanel(app: App, initial: SceneId): void {
   const openModel = async (file: File) => {
     message.textContent = `Opening ${file.name}…`;
     try {
-      const mesh = standOnFloor(parseObj(await file.text()), 2);
-      app.load(modelScene(file.name, mesh));
+      let scene: Scene;
+      if (/\.obj$/i.test(file.name)) {
+        const mesh = parseObj(await file.text());
+        scene = modelScene(file.name, [{ mesh: standOnFloor([mesh], 2)[0], material: 0 }], [CLAY]);
+      } else {
+        const { parts, materials, colors, data } = parseGltf(await file.arrayBuffer());
+        const meshes = standOnFloor(
+          parts.map((p) => p.mesh),
+          2,
+        );
+        const placed = parts.map((part, i) => ({ ...part, mesh: meshes[i] }));
+        scene = modelScene(file.name, placed, materials, await decodeImages(colors, data));
+      }
+      app.load(scene);
       current = null;
       markCurrent();
-      message.textContent = `${file.name}: ${(mesh.indices.length / 3).toLocaleString('en')} triangles`;
+      // All but the two triangles of the floor.
+      const count = scene.primitives.length - 2;
+      message.textContent = `${file.name}: ${count.toLocaleString('en')} ${count === 1 ? 'triangle' : 'triangles'}`;
     } catch (error) {
       const why = error instanceof Error ? error.message : 'Something went wrong.';
       message.textContent = `Could not open ${file.name}. ${why}`;
