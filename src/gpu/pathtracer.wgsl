@@ -53,3 +53,25 @@ const LIGHT = 4u;
 
 // Below this roughness a surface counts as a perfect mirror or perfectly clear glass.
 const SMOOTH = 0.03;
+
+// --- Random numbers (PCG) ---
+
+var<private> rng: u32;
+
+fn hash(v: u32) -> u32 {
+  let s = v * 747796405u + 2891336453u;
+  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+
+fn random() -> f32 {
+  rng = rng * 747796405u + 2891336453u;
+  let w = ((rng >> ((rng >> 28u) + 4u)) ^ rng) * 277803737u;
+  // 24 bits, so that the result never rounds up to 1.
+  return f32(((w >> 22u) ^ w) >> 8u) / 16777216.0;
+}
+
+fn random2() -> vec2f {
+  let x = random();
+  return vec2f(x, random());
+}
