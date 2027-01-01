@@ -4,7 +4,9 @@ A path tracer that runs in your browser. It follows light through glass, off met
 
 **[Open it](https://luppole.github.io/BrowserTracer/)** in a recent version of Chrome, Edge or Safari.
 
-![A gold knot, a glass ball and coloured balls on a checkered floor at dusk](docs/golden.png)
+![The camera turns around a gold knot, the knot turns into glass, and then comes a photo studio](docs/demo.webp)
+
+_Recorded with [`demo.mjs`](e2e/demo.mjs) frame by frame, with 14 samples for each pixel. Live, the picture is rougher while you move and clears up when you stop._
 
 ![A chrome knot, copper, glass and lacquer in a photo studio](docs/studio.png)
 
