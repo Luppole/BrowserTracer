@@ -6,6 +6,8 @@ A path tracer that runs in your browser. It follows light through glass, off met
 
 ![A gold knot, a glass ball and coloured balls on a checkered floor at dusk](docs/golden.png)
 
+![A chrome knot, copper, glass and lacquer in a photo studio](docs/studio.png)
+
 |                                                                                      |                                                                                             |                                                                                   |
 | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | ![Diamonds that split light into colours](docs/diamonds.png)                         | ![A Cornell box with a glass ball](docs/cornell.png)                                        | ![Hundreds of marbles, with a shallow depth of field](docs/marbles.png)           |
@@ -16,6 +18,7 @@ A path tracer that runs in your browser. It follows light through glass, off met
 - **Look around.** Drag to turn, scroll or pinch to zoom, and drag with the right button or two fingers to move sideways. The arrow keys, plus and minus work too.
 - **Click any object** to focus on it and change what it is made of: matte, metal, glass, plastic or a lamp.
 - **Open your own model.** Drop an OBJ file on the page. It stays on your computer.
+- **Light it with a photo.** Drop an HDR panorama (.hdr) on the page, or use the built-in photo studio.
 - **Move the sun**, open the lens for a blurrier background, and adjust the exposure.
 - **Save the image** as a PNG, or **copy a link** to a scene and camera position.
 
@@ -23,7 +26,7 @@ A path tracer that runs in your browser. It follows light through glass, off met
 
 1. The scene is a list of spheres and triangles. [`bvh.ts`](src/scene/bvh.ts) sorts them into a tree of boxes with the binned surface area heuristic, so that a ray can skip most of them.
 2. [`pathtracer.wgsl`](src/gpu/pathtracer.wgsl) is a compute shader. For each pixel it follows a ray from the lens through the scene, choosing a random bounce at every surface.
-3. At each bounce it also aims straight at a light. Both guesses are combined with multiple importance sampling, which removes most of the noise without changing the brightness.
+3. At each bounce it also aims straight at a light: the sun, a lamp, or a bright spot in the panorama. Both guesses are combined with multiple importance sampling, which removes most of the noise without changing the brightness.
 4. Each frame adds new samples to a running average, so the picture clears up while you watch. [`pacer.ts`](src/ui/pacer.ts) measures your graphics card, and decides how many samples fit in a frame.
 5. [`smooth.wgsl`](src/gpu/smooth.wgsl) cleans up the first frames. It averages neighbouring pixels that show the same surface in the same light, and fades out as real samples arrive, so the finished image is exact.
 6. [`display.wgsl`](src/gpu/display.wgsl) turns the average into screen colours with the AgX or ACES tone curve.
