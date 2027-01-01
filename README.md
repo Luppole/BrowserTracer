@@ -17,10 +17,14 @@ A path tracer that runs in your browser. It follows light through glass, off met
 
 - **Look around.** Drag to turn, scroll or pinch to zoom, and drag with the right button or two fingers to move sideways. The arrow keys, plus and minus work too.
 - **Click any object** to focus on it and change what it is made of: matte, metal, glass, plastic or a lamp.
-- **Open your own model.** Drop an OBJ file on the page. It stays on your computer.
+- **Open your own model.** Drop a glTF (.glb) or OBJ file on the page. glTF models keep their colours, metal, roughness, bumps and glowing parts. Files stay on your computer.
 - **Light it with a photo.** Drop an HDR panorama (.hdr) on the page, or use the built-in photo studio.
 - **Move the sun**, open the lens for a blurrier background, and adjust the exposure.
 - **Save the image** as a PNG, or **copy a link** to a scene and camera position.
+
+![A boom box model with a glowing display](docs/model.png)
+
+_A glTF model opened in BrowserTracer: [Boom Box](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/BoomBox) by Microsoft, CC0._
 
 ## How it works
 
