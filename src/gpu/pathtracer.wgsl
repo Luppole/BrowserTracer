@@ -271,3 +271,82 @@ fn spectrum(t: f32) -> vec3f {
   let peak = max(vec3f(0.0), 1.0 - 3.0 * abs(t - vec3f(5.0 / 6.0, 0.5, 1.0 / 6.0)));
   return peak * vec3f(24.0 / 7.0, 3.0, 24.0 / 7.0);
 }
+
+// --- Light ---
+
+fn sky(d: vec3f) -> vec3f {
+  if (d.y < 0.0) { return mix(params.skyHorizon, params.ground, smoothstep(0.0, 0.08, -d.y)); }
+  return mix(params.skyHorizon, params.skyTop, pow(d.y, 0.55));
+}
+
+fn sunDensity() -> f32 { return params.sunChance / (2.0 * PI * (1.0 - params.sunCos)); }
+
+/// Chance density with which `sampleLight` picks a direction towards this point on a light.
+fn lightDensity(index: u32, ro: vec3f, rd: vec3f, t: f32) -> f32 {
+  let chance = normals[index].lightChance * (1.0 - params.sunChance);
+  let p = primitives[index];
+  if (p.kind == SPHERE) {
+    let oc = p.a - ro;
+    let s2 = p.b.x * p.b.x / dot(oc, oc);
+    if (s2 >= 1.0) { return 0.0; }
+    return chance * (1.0 + sqrt(1.0 - s2)) / (2.0 * PI * s2);
+  }
+  let n = cross(p.b, p.c);
+  // |n| is twice the area, and the cosine needs n at unit length, so one factor cancels.
+  return chance * 2.0 * t * t / max(abs(dot(n, rd)), 1e-12);
+}
+
+struct LightSample { direction: vec3f, distance: f32, radiance: vec3f, pdf: f32 }
+
+fn sampleLight(ro: vec3f) -> LightSample {
+  var out = LightSample(vec3f(0.0), 0.0, vec3f(0.0), 0.0);
+  if (random() < params.sunChance) {
+    out.direction = basis(params.sunDirection) * cone(random2(), 1.0 - params.sunCos);
+    out.distance = FAR;
+    out.radiance = params.sunRadiance;
+    out.pdf = sunDensity();
+    return out;
+  }
+  if (params.lightCount == 0u) { return out; }
+  let pick = random();
+  var low = 0u;
+  var high = params.lightCount - 1u;
+  while (low < high) {
+    let middle = (low + high) / 2u;
+    if (lights[middle].cumulative > pick) { high = middle; } else { low = middle + 1u; }
+  }
+  let index = lights[low].primitive;
+  let p = primitives[index];
+  let u = random2();
+  if (p.kind == SPHERE) {
+    let oc = p.a - ro;
+    let d2 = dot(oc, oc);
+    let s2 = p.b.x * p.b.x / d2;
+    if (s2 >= 1.0) { return out; }
+    out.direction = basis(oc / sqrt(d2)) * cone(u, s2 / (1.0 + sqrt(1.0 - s2)));
+    let t = hitSphere(p.a, p.b.x, ro, out.direction);
+    // A ray at the very rim can slip past through rounding. Use the nearest point instead.
+    out.distance = select(t, dot(oc, out.direction), t >= FAR);
+  } else {
+    let r = sqrt(u.x);
+    let to = p.a + p.b * (r * (1.0 - u.y)) + p.c * (r * u.y) - ro;
+    out.distance = length(to);
+    out.direction = to / out.distance;
+  }
+  let m = materials[p.material];
+  out.radiance = m.color * m.strength;
+  out.pdf = lightDensity(index, ro, out.direction, out.distance);
+  return out;
+}
+
+/// Weight of a sample with density `a` when another method could have found it with density `b`.
+fn balance(a: f32, b: f32) -> f32 {
+  let r = b / a;
+  return 1.0 / (1.0 + r * r);
+}
+
+/// Limits rare, very bright samples that would show up as specks.
+fn limited(c: vec3f, bounce: u32) -> vec3f {
+  if (params.clampTo <= 0.0 || bounce == 0u) { return c; }
+  return c * min(1.0, params.clampTo / max(1e-6, max(c.x, max(c.y, c.z))));
+}
