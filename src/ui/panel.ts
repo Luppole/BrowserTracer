@@ -250,6 +250,22 @@ export function setUpPanel(app: App, initial: SceneId): void {
     },
   });
 
+  refreshers.push(
+    select(
+      byId('quality'),
+      'Noise',
+      [
+        ['smooth', 'Smooth it away'],
+        ['exact', 'Show it'],
+      ],
+      () => (app.view.smooth ? 'smooth' : 'exact'),
+      (v) => {
+        app.view.smooth = v === 'smooth';
+        app.redraw();
+      },
+    ),
+  );
+
   // --- Footer ---
   byId('save').addEventListener('click', () => {
     void app.saveImage().then((blob) => {

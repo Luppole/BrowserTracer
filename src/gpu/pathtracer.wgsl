@@ -29,6 +29,9 @@ struct Material {
   pad: vec4f,
 }
 
+// What the camera sees first, summed over the samples. It steers the filter in `smooth.wgsl`.
+struct Guide { albedo: vec3f, squares: f32, normal: vec3f, depth: f32 }
+
 struct Light { primitive: u32, cumulative: f32, chance: f32, pad: f32 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -38,6 +41,7 @@ struct Light { primitive: u32, cumulative: f32, chance: f32, pad: f32 }
 @group(0) @binding(4) var<storage, read> normals: array<Normals>;
 @group(0) @binding(5) var<storage, read> materials: array<Material>;
 @group(0) @binding(6) var<storage, read> lights: array<Light>;
+@group(0) @binding(7) var<storage, read_write> guides: array<Guide>;
 
 const PI = 3.14159265359;
 const FAR = 1e30;
@@ -353,6 +357,16 @@ fn limited(c: vec3f, bounce: u32) -> vec3f {
 
 // --- Paths ---
 
+// The first surface that is not a mirror or clear glass. Those show other surfaces, not themselves.
+var<private> seen: Guide;
+var<private> seenYet: bool;
+
+fn note(albedo: vec3f, normal: vec3f, depth: f32) {
+  if (seenYet) { return; }
+  seenYet = true;
+  seen = Guide(albedo, 0.0, normal, depth);
+}
+
 fn radiance(origin: vec3f, direction: vec3f) -> vec3f {
   var ro = origin;
   var rd = direction;
@@ -362,10 +376,15 @@ fn radiance(origin: vec3f, direction: vec3f) -> vec3f {
   var density = 0.0;
   var absorb = vec3f(0.0);
   var wavelength = -1.0;
+  var travelled = 0.0;
+  var tint = vec3f(1.0);
+  seenYet = false;
+  seen = Guide(vec3f(1.0), 0.0, vec3f(0.0), 1000.0);
 
   for (var bounce = 0u; ; bounce++) {
     let hit = trace(ro, rd, FAR, false);
     if (hit.t >= FAR) {
+      note(tint, vec3f(0.0), 1000.0);
       var light = sky(rd);
       if (params.sunChance > 0.0 && dot(rd, params.sunDirection) >= params.sunCos) {
         light += params.sunRadiance * select(1.0, balance(density, sunDensity()), density > 0.0);
@@ -378,9 +397,13 @@ fn radiance(origin: vec3f, direction: vec3f) -> vec3f {
     let shape = normals[hit.primitive];
     let m = materials[prim.material];
     let p = ro + rd * hit.t;
-    carried *= exp(-absorb * hit.t);
+    let dimmed = exp(-absorb * hit.t);
+    carried *= dimmed;
+    tint *= dimmed;
+    travelled += hit.t;
 
     if (m.kind == LIGHT) {
+      note(tint, vec3f(0.0), travelled);
       var w = 1.0;
       if (density > 0.0) { w = balance(density, lightDensity(hit.primitive, ro, rd, hit.t)); }
       total += limited(carried * m.color * m.strength * w, bounce);
@@ -418,7 +441,10 @@ fn radiance(origin: vec3f, direction: vec3f) -> vec3f {
       }
       let eta = select(ior, 1.0 / ior, outside);
       var h = vec3f(0.0, 0.0, 1.0);
-      if (m.roughness >= SMOOTH) { h = facet(wo, alpha, random2()); }
+      if (m.roughness >= SMOOTH) {
+        h = facet(wo, alpha, random2());
+        note(tint, n, travelled);
+      }
       let c = dot(wo, h);
       var wi: vec3f;
       if (random() < fresnel(c, eta)) {
@@ -441,10 +467,13 @@ fn radiance(origin: vec3f, direction: vec3f) -> vec3f {
         if (((cell.x + cell.y) & 1) != 0) { s.color = m.color2; }
       }
       if (m.kind == METAL && m.roughness < SMOOTH) {
-        carried *= schlick(s.color, wo.z);
+        let mirrored = schlick(s.color, wo.z);
+        carried *= mirrored;
+        tint *= mirrored;
         rd = normalize(frame * vec3f(-wo.xy, wo.z));
         density = 0.0;
       } else {
+        note(tint * s.color, n, travelled);
         s.alpha = max(alpha, 0.0016);
         if (params.sampleLights != 0u) {
           let from_ = leave(p, flat_, flat_);
@@ -488,6 +517,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   rng = hash(index ^ hash(params.seed));
 
   var sum = vec3f(0.0);
+  var guide = Guide(vec3f(0.0), 0.0, vec3f(0.0), 0.0);
   for (var i = 0u; i < params.samples; i++) {
     let jitter = random2() + random2() - 0.5;
     let uv = (vec2f(id.xy) + jitter) / vec2f(params.size) * 2.0 - 1.0;
@@ -498,8 +528,23 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let offset = params.right * lens.x + params.up * lens.y;
     let c = radiance(params.origin + offset, normalize(through * params.focus - offset));
     // One broken sample would otherwise leave a black or white pixel for good.
-    if (all(c >= vec3f(0.0)) && all(c < vec3f(1e9))) { sum += c; }
+    if (all(c >= vec3f(0.0)) && all(c < vec3f(1e9))) {
+      sum += c;
+      let l = luminance(c);
+      guide.squares += l * l;
+    }
+    guide.albedo += seen.albedo;
+    guide.normal += seen.normal;
+    guide.depth += seen.depth;
   }
+  if (params.restart == 0u) {
+    let before = guides[index];
+    guide.albedo += before.albedo;
+    guide.squares += before.squares;
+    guide.normal += before.normal;
+    guide.depth += before.depth;
+  }
+  guides[index] = guide;
   let before = select(accumulated[index], vec4f(0.0), params.restart != 0u);
   accumulated[index] = before + vec4f(sum, f32(params.samples));
 }

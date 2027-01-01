@@ -48,6 +48,7 @@ export class App {
     this.scene = scene;
     this.view = {
       sampleLights: true,
+      smooth: true,
       clamp: 6,
       curve: 0,
       ...(this.view as View | undefined),

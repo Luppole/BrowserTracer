@@ -3,6 +3,7 @@ import type { PackedScene } from '../scene/pack';
 import type { CameraState, Environment } from '../scene/types';
 import type { Vec3 } from '../math/vec3';
 import displayCode from './display.wgsl?raw';
+import { Smoother, SMOOTH_UNTIL } from './smoother';
 import tracerCode from './pathtracer.wgsl?raw';
 
 export const CURVES = ['AgX', 'ACES', 'None'] as const;
@@ -15,6 +16,8 @@ export interface View {
   clamp: number;
   /** Aim rays at the lights. Turning it off gives the same image with far more noise. */
   sampleLights: boolean;
+  /** Smooth the noise away while there are few samples. */
+  smooth: boolean;
   exposure: number;
   curve: number;
 }
@@ -39,7 +42,9 @@ export class Renderer {
   private accumulated: GPUBuffer | null = null;
   private scene: { buffers: GPUBuffer[]; lightCount: number } | null = null;
   private traceGroup: GPUBindGroup | null = null;
-  private displayGroup: GPUBindGroup | null = null;
+  /** One for the exact image and one for the smoothed image. */
+  private displayGroups: GPUBindGroup[] | null = null;
+  private guides: GPUBuffer | null = null;
   private size = { width: 0, height: 0 };
   private seed = 0;
 
@@ -48,6 +53,7 @@ export class Renderer {
     private readonly canvas: HTMLCanvasElement,
     tracer: GPUComputePipeline,
     screen: GPURenderPipeline,
+    private readonly smoother: Smoother,
     format: GPUTextureFormat,
   ) {
     this.tracer = tracer;
@@ -71,7 +77,7 @@ export class Renderer {
     });
     const format = gpu.getPreferredCanvasFormat();
     const shader = device.createShaderModule({ code: displayCode });
-    const [tracer, screen] = await Promise.all([
+    const [tracer, screen, smoother] = await Promise.all([
       device.createComputePipelineAsync({
         layout: 'auto',
         compute: { module: device.createShaderModule({ code: tracerCode }) },
@@ -81,8 +87,9 @@ export class Renderer {
         vertex: { module: shader },
         fragment: { module: shader, targets: [{ format }] },
       }),
+      Smoother.create(device),
     ]);
-    return new Renderer(device, canvas, tracer, screen, format);
+    return new Renderer(device, canvas, tracer, screen, smoother, format);
   }
 
   setScene(packed: PackedScene): void {
@@ -117,8 +124,14 @@ export class Renderer {
       size: width * height * 16,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
+    this.guides?.destroy();
+    this.guides = this.device.createBuffer({
+      size: width * height * 32,
+      usage: GPUBufferUsage.STORAGE,
+    });
+    this.smoother.resize(width, height, this.accumulated, this.guides);
     this.traceGroup = null;
-    this.displayGroup = null;
+    this.displayGroups = null;
     this.restart();
   }
 
@@ -132,25 +145,26 @@ export class Renderer {
    * image and stretches it, which keeps the view fluid while the camera moves.
    */
   render(view: View, samples: number, shrink = 1): void {
-    if (!this.scene || !this.accumulated) return;
+    if (!this.scene || !this.accumulated || !this.guides) return;
     const size = this.tracedSize(shrink);
     if (samples > 0) this.writeParams(view, samples, size);
     this.writeDisplay(view, size);
 
     this.traceGroup ??= this.device.createBindGroup({
       layout: this.tracer.getBindGroupLayout(0),
-      entries: [this.params, this.accumulated, ...this.scene.buffers].map((buffer, binding) => ({
-        binding,
-        resource: { buffer },
-      })),
+      entries: [this.params, this.accumulated, ...this.scene.buffers, this.guides].map(
+        (buffer, binding) => ({ binding, resource: { buffer } }),
+      ),
     });
-    this.displayGroup ??= this.device.createBindGroup({
-      layout: this.screen.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.display } },
-        { binding: 1, resource: { buffer: this.accumulated } },
-      ],
-    });
+    this.displayGroups ??= [this.accumulated, this.smoother.output].map((buffer) =>
+      this.device.createBindGroup({
+        layout: this.screen.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.display } },
+          { binding: 1, resource: { buffer } },
+        ],
+      }),
+    );
 
     const encoder = this.device.createCommandEncoder();
     if (samples > 0) {
@@ -161,27 +175,35 @@ export class Renderer {
       pass.end();
       this.samples += samples;
     }
+    const smooth = view.smooth && this.samples < SMOOTH_UNTIL;
+    if (smooth) this.smoother.run(encoder, size);
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         { view: this.context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' },
       ],
     });
     pass.setPipeline(this.screen);
-    pass.setBindGroup(0, this.displayGroup);
+    pass.setBindGroup(0, this.displayGroups[smooth ? 1 : 0]);
     pass.draw(3);
     pass.end();
     this.device.queue.submit([encoder.finish()]);
   }
 
   /** The averaged linear image as RGBA floats, top row first. Used by the GPU tests. */
-  async read(): Promise<Float32Array> {
+  async read(smoothed = false): Promise<Float32Array> {
     const bytes = this.size.width * this.size.height * 16;
     const copy = this.device.createBuffer({
       size: bytes,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
     const encoder = this.device.createCommandEncoder();
-    encoder.copyBufferToBuffer(this.accumulated!, 0, copy, 0, bytes);
+    encoder.copyBufferToBuffer(
+      smoothed ? this.smoother.output : this.accumulated!,
+      0,
+      copy,
+      0,
+      bytes,
+    );
     this.device.queue.submit([encoder.finish()]);
     await copy.mapAsync(GPUMapMode.READ);
     const sums = new Float32Array(copy.getMappedRange().slice(0));

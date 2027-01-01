@@ -6,7 +6,7 @@ import { preview } from 'vite';
 
 const output = new URL('./output/', import.meta.url).pathname;
 await mkdir(output, { recursive: true });
-const server = await preview({ preview: { port: 4179 } });
+const server = await preview({ preview: { port: 0 } });
 const browser = await chromium.launch({
   args: [
     '--enable-unsafe-webgpu',
@@ -42,6 +42,7 @@ async function measure(scene, samples, { sampleLights = true, change = '' } = {}
       app.load(made);
       app.view.sampleLights = sampleLights;
       app.view.clamp = 0;
+      app.view.smooth = false;
       app.targetSamples = samples;
       app.changed();
       await new Promise((resolve) => {
@@ -67,30 +68,74 @@ async function measure(scene, samples, { sampleLights = true, change = '' } = {}
   );
 }
 
+/** With names on the command line, only those parts run. */
+const wanted = (part) => process.argv.length < 3 || process.argv.includes(part);
 const show = (v) => v.map((x) => x.toFixed(4)).join(' ');
 
 try {
-  await page.goto('http://localhost:4179/');
+  await page.goto(server.resolvedUrls.local[0]);
   await page.waitForFunction(() => window.browserTracer);
 
-  const furnace = await measure('furnace', 128);
-  check(
-    'white objects disappear in a white world',
-    furnace.mean.every((m) => Math.abs(m - 1) < 0.004),
-    `mean ${show(furnace.mean)}, range ${furnace.low.toFixed(3)} to ${furnace.high.toFixed(3)}`,
-  );
-
-  for (const [scene, samples, change] of [
-    ['cornell', 240, ''],
-    ['golden', 200, 'lamps'],
-  ]) {
-    const aimed = await measure(scene, samples, { change });
-    const blind = await measure(scene, samples * 2, { change, sampleLights: false });
-    const worst = Math.max(...aimed.mean.map((m, i) => Math.abs(m / blind.mean[i] - 1)));
+  if (wanted('furnace')) {
+    const furnace = await measure('furnace', 128);
     check(
-      `aiming at lights does not change the brightness of "${scene}"`,
-      worst < 0.02,
-      `${show(aimed.mean)} against ${show(blind.mean)}, off by ${(worst * 100).toFixed(2)}%`,
+      'white objects disappear in a white world',
+      furnace.mean.every((m) => Math.abs(m - 1) < 0.004),
+      `mean ${show(furnace.mean)}, range ${furnace.low.toFixed(3)} to ${furnace.high.toFixed(3)}`,
+    );
+  }
+
+  if (wanted('lights')) {
+    for (const [scene, samples, change] of [
+      ['cornell', 240, ''],
+      ['golden', 200, 'lamps'],
+    ]) {
+      const aimed = await measure(scene, samples, { change });
+      const blind = await measure(scene, samples * 2, { change, sampleLights: false });
+      const worst = Math.max(...aimed.mean.map((m, i) => Math.abs(m / blind.mean[i] - 1)));
+      check(
+        `aiming at lights does not change the brightness of "${scene}"`,
+        worst < 0.02,
+        `${show(aimed.mean)} against ${show(blind.mean)}, off by ${(worst * 100).toFixed(2)}%`,
+      );
+    }
+  }
+
+  if (wanted('smooth')) {
+    // The filter works across neighbours, so give it a larger image than the other parts need.
+    await page.setViewportSize({ width: 504, height: 200 });
+    const errors = await page.evaluate(async () => {
+      const { app, scenes } = window.browserTracer;
+      const trace = (samples) =>
+        new Promise((resolve) => {
+          app.targetSamples = samples;
+          const timer = setInterval(() => {
+            if (app.renderer.samples < samples) return;
+            clearInterval(timer);
+            resolve();
+          }, 50);
+        });
+      app.load(scenes.cornell());
+      app.view.sampleLights = true;
+      app.view.smooth = true;
+      await trace(6);
+      app.renderer.render(app.view, 0);
+      const first = [await app.renderer.read(), await app.renderer.read(true)];
+      app.view.smooth = false;
+      await trace(200);
+      const final = await app.renderer.read();
+      // Compare on a scale where the lamp does not outweigh everything else.
+      const screen = (v) => v / (1 + v);
+      return first.map((image) =>
+        Math.sqrt(
+          image.reduce((e, v, i) => e + (screen(v) - screen(final[i])) ** 2, 0) / image.length,
+        ),
+      );
+    });
+    check(
+      'smoothing brings the first samples closer to the finished image',
+      errors[1] < errors[0] * 0.75,
+      `error ${errors[1].toFixed(4)} instead of ${errors[0].toFixed(4)}`,
     );
   }
   check('no errors in the console', problems.length === 0, problems.join('; ') || 'clean');
