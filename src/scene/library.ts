@@ -48,6 +48,7 @@ function knot(): Scene {
       aperture: 0.06,
       focus: 9,
     },
+    { exposure: 0.4 },
   );
 }
 
