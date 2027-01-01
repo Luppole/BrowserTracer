@@ -25,7 +25,8 @@ A path tracer that runs in your browser. It follows light through glass, off met
 2. [`pathtracer.wgsl`](src/gpu/pathtracer.wgsl) is a compute shader. For each pixel it follows a ray from the lens through the scene, choosing a random bounce at every surface.
 3. At each bounce it also aims straight at a light. Both guesses are combined with multiple importance sampling, which removes most of the noise without changing the brightness.
 4. Each frame adds new samples to a running average, so the picture clears up while you watch. [`pacer.ts`](src/ui/pacer.ts) measures your graphics card, and decides how many samples fit in a frame.
-5. [`display.wgsl`](src/gpu/display.wgsl) turns the average into screen colours with the AgX or ACES tone curve.
+5. [`smooth.wgsl`](src/gpu/smooth.wgsl) cleans up the first frames. It averages neighbouring pixels that show the same surface in the same light, and fades out as real samples arrive, so the finished image is exact.
+6. [`display.wgsl`](src/gpu/display.wgsl) turns the average into screen colours with the AgX or ACES tone curve.
 
 Surfaces use GGX microfacets with visible normal sampling. Glass has exact Fresnel reflection, takes on colour with distance, and can spread light into its wavelengths.
 
@@ -43,7 +44,7 @@ One shortcut is on by default: very bright indirect samples are limited, to avoi
 The physics tests use two facts that hold for any correct renderer:
 
 - **White objects disappear in a white world.** If every surface reflects all light and the sky has a brightness of 1, every pixel must average 1. The measured average is 1.0000.
-- **Aiming at lights must not change the brightness.** Turning it off gives a much noisier image with the same average. The two differ by less than 1%.
+- **Aiming at lights must not change the brightness.** Turning it off gives a much noisier image with the same average. The two stay within 2% of each other in the tests.
 
 Both run without a graphics card, because Chromium can run WebGPU on the processor.
 
