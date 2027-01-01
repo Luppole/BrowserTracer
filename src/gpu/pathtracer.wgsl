@@ -190,3 +190,84 @@ fn leave(p: vec3f, n: vec3f, direction: vec3f) -> vec3f {
   let size = max(1.0, max(abs(p.x), max(abs(p.y), abs(p.z))));
   return p + n * select(-1.0, 1.0, dot(direction, n) > 0.0) * size * 2e-5;
 }
+
+// --- Surfaces. Directions are in a local frame where +z is the normal. ---
+
+fn luminance(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+
+fn schlick(f0: vec3f, c: f32) -> vec3f {
+  return f0 + (1.0 - f0) * pow(clamp(1.0 - c, 0.0, 1.0), 5.0);
+}
+
+/// Exact reflectance of clear glass. `eta` is the index on this side over the index beyond.
+fn fresnel(c: f32, eta: f32) -> f32 {
+  let s2 = eta * eta * (1.0 - c * c);
+  if (s2 >= 1.0) { return 1.0; }
+  let t = sqrt(1.0 - s2);
+  let a = (eta * c - t) / (eta * c + t);
+  let b = (c - eta * t) / (c + eta * t);
+  return 0.5 * (a * a + b * b);
+}
+
+fn ggx(h: vec3f, a: f32) -> f32 {
+  let d = dot(h.xy, h.xy) / (a * a) + h.z * h.z;
+  return 1.0 / (PI * a * a * d * d);
+}
+
+fn smith(w: vec3f, a: f32) -> f32 {
+  let z2 = max(w.z * w.z, 1e-12);
+  return 0.5 * (sqrt(1.0 + a * a * dot(w.xy, w.xy) / z2) - 1.0);
+}
+
+/// A microfacet normal, drawn from the ones that are visible from `wo`.
+fn facet(wo: vec3f, a: f32, u: vec2f) -> vec3f {
+  let w = normalize(vec3f(wo.xy * a, wo.z));
+  let phi = 2.0 * PI * u.x;
+  let z = (1.0 - u.y) * (1.0 + w.z) - w.z;
+  let s = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
+  let h = vec3f(s * cos(phi), s * sin(phi), z) + w;
+  return normalize(vec3f(h.xy * a, max(h.z, 1e-6)));
+}
+
+struct Surface { kind: u32, color: vec3f, alpha: f32 }
+
+/// How often plastic reflects off its clear coat instead of its coloured base.
+fn coatChance(s: Surface, wo: vec3f) -> f32 {
+  let f = schlick(vec3f(0.04), wo.z).x;
+  return clamp(f / (f + (1.0 - f) * luminance(s.color)), 0.1, 0.9);
+}
+
+/// Reflected share of the light (times the cosine) in xyz, and the chance density of `wi` in w.
+fn evaluate(s: Surface, wo: vec3f, wi: vec3f) -> vec4f {
+  if (wi.z <= 0.0 || wo.z <= 0.0) { return vec4f(0.0); }
+  let matte = vec4f(s.color, 1.0) * wi.z / PI;
+  if (s.kind == MATTE) { return matte; }
+
+  let h = normalize(wo + wi);
+  let d = ggx(h, s.alpha);
+  let lo = smith(wo, s.alpha);
+  let li = smith(wi, s.alpha);
+  let base = d / (4.0 * wo.z);
+  let pdf = base / (1.0 + lo);
+  let gloss = base / (1.0 + lo + li);
+  if (s.kind == METAL) { return vec4f(schlick(s.color, dot(wi, h)) * gloss, pdf); }
+
+  // Light enters the coat, scatters in the base and leaves through the coat again.
+  let through = 1.05 * (1.0 - schlick(vec3f(0.04), wo.z).x) * (1.0 - schlick(vec3f(0.04), wi.z).x);
+  let coat = schlick(vec3f(0.04), dot(wi, h)) * gloss;
+  return vec4f(coat + matte.xyz * through, mix(matte.w, pdf, coatChance(s, wo)));
+}
+
+fn sampleSurface(s: Surface, wo: vec3f) -> vec3f {
+  if (s.kind == METAL || (s.kind == PLASTIC && random() < coatChance(s, wo))) {
+    return reflect(-wo, facet(wo, s.alpha, random2()));
+  }
+  let d = disk(random2());
+  return vec3f(d, sqrt(max(0.0, 1.0 - dot(d, d))));
+}
+
+/// Red, green and blue response to a wavelength, from 0 (violet) to 1 (red). Each averages to 1.
+fn spectrum(t: f32) -> vec3f {
+  let peak = max(vec3f(0.0), 1.0 - 3.0 * abs(t - vec3f(5.0 / 6.0, 0.5, 1.0 / 6.0)));
+  return peak * vec3f(24.0 / 7.0, 3.0, 24.0 / 7.0);
+}
