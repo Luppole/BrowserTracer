@@ -1,0 +1,101 @@
+// Runs the built app in Chromium and checks the physics of the traced images. Works without a
+// graphics card, because Chromium then runs WebGPU on the processor.
+import { mkdir } from 'node:fs/promises';
+import { chromium } from 'playwright';
+import { preview } from 'vite';
+
+const output = new URL('./output/', import.meta.url).pathname;
+await mkdir(output, { recursive: true });
+const server = await preview({ preview: { port: 4179 } });
+const browser = await chromium.launch({
+  args: [
+    '--enable-unsafe-webgpu',
+    '--use-webgpu-adapter=swiftshader',
+    '--enable-features=Vulkan',
+    '--use-vulkan=swiftshader',
+    '--use-angle=swiftshader',
+  ],
+});
+const page = await browser.newPage({ viewport: { width: 400, height: 96 } });
+page.setDefaultTimeout(60_000);
+const problems = [];
+page.on('pageerror', (e) => problems.push(e.message));
+page.on('console', (m) => ['error', 'warning'].includes(m.type()) && problems.push(m.text()));
+
+let failures = 0;
+function check(name, ok, detail) {
+  console.log(`${ok ? 'pass' : 'FAIL'}  ${name}  (${detail})`);
+  if (!ok) failures++;
+}
+
+/** Traces a scene and returns the average and the extremes of its pixels. */
+async function measure(scene, samples, { sampleLights = true, change = '' } = {}) {
+  return page.evaluate(
+    async ({ scene, samples, sampleLights, change }) => {
+      const { app, scenes } = window.browserTracer;
+      const made = scenes[scene]();
+      if (change === 'lamps') {
+        // A glowing ball next to rough metal and plastic, under a wide sun.
+        made.materials[made.materials.findIndex((m) => m.name === 'Red ball')].kind = 'light';
+        made.environment.sunSize = 60;
+      }
+      app.load(made);
+      app.view.sampleLights = sampleLights;
+      app.view.clamp = 0;
+      app.targetSamples = samples;
+      app.changed();
+      await new Promise((resolve) => {
+        const timer = setInterval(() => {
+          if (app.renderer.samples < samples) return;
+          clearInterval(timer);
+          resolve();
+        }, 50);
+      });
+      const image = await app.renderer.read();
+      const mean = [0, 0, 0];
+      let low = Infinity;
+      let high = -Infinity;
+      for (let i = 0; i < image.length; i++) {
+        if (i % 4 === 3) continue;
+        mean[i % 4] += (image[i] * 4) / image.length;
+        low = Math.min(low, image[i]);
+        high = Math.max(high, image[i]);
+      }
+      return { mean, low, high };
+    },
+    { scene, samples, sampleLights, change },
+  );
+}
+
+const show = (v) => v.map((x) => x.toFixed(4)).join(' ');
+
+try {
+  await page.goto('http://localhost:4179/');
+  await page.waitForFunction(() => window.browserTracer);
+
+  const furnace = await measure('furnace', 128);
+  check(
+    'white objects disappear in a white world',
+    furnace.mean.every((m) => Math.abs(m - 1) < 0.004),
+    `mean ${show(furnace.mean)}, range ${furnace.low.toFixed(3)} to ${furnace.high.toFixed(3)}`,
+  );
+
+  for (const [scene, samples, change] of [
+    ['cornell', 240, ''],
+    ['golden', 200, 'lamps'],
+  ]) {
+    const aimed = await measure(scene, samples, { change });
+    const blind = await measure(scene, samples * 2, { change, sampleLights: false });
+    const worst = Math.max(...aimed.mean.map((m, i) => Math.abs(m / blind.mean[i] - 1)));
+    check(
+      `aiming at lights does not change the brightness of "${scene}"`,
+      worst < 0.02,
+      `${show(aimed.mean)} against ${show(blind.mean)}, off by ${(worst * 100).toFixed(2)}%`,
+    );
+  }
+  check('no errors in the console', problems.length === 0, problems.join('; ') || 'clean');
+} finally {
+  await browser.close();
+  await server.close();
+}
+process.exit(failures ? 1 : 0);
