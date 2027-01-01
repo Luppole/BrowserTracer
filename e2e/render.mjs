@@ -39,6 +39,11 @@ async function measure(scene, samples, { sampleLights = true, change = '' } = {}
         made.materials[made.materials.findIndex((m) => m.name === 'Red ball')].kind = 'light';
         made.environment.sunSize = 60;
       }
+      if (change === 'panorama') {
+        // White all around again, but from a picture, which is sampled in a different way.
+        const pixels = new Float32Array(64 * 32 * 3).fill(1);
+        made.environment.panorama = { width: 64, height: 32, pixels };
+      }
       app.load(made);
       app.view.sampleLights = sampleLights;
       app.view.clamp = 0;
@@ -85,20 +90,29 @@ try {
     );
   }
 
-  if (wanted('lights')) {
-    for (const [scene, samples, change] of [
-      ['cornell', 240, ''],
-      ['golden', 200, 'lamps'],
-    ]) {
-      const aimed = await measure(scene, samples, { change });
-      const blind = await measure(scene, samples * 2, { change, sampleLights: false });
-      const worst = Math.max(...aimed.mean.map((m, i) => Math.abs(m / blind.mean[i] - 1)));
-      check(
-        `aiming at lights does not change the brightness of "${scene}"`,
-        worst < 0.02,
-        `${show(aimed.mean)} against ${show(blind.mean)}, off by ${(worst * 100).toFixed(2)}%`,
-      );
-    }
+  if (wanted('panorama')) {
+    const { mean } = await measure('furnace', 64, { change: 'panorama' });
+    check(
+      'the same holds when the white world is a panorama',
+      mean.every((m) => Math.abs(m - 1) < 0.006),
+      `mean ${show(mean)}`,
+    );
+  }
+
+  for (const [scene, samples, change] of [
+    ['cornell', 240, ''],
+    ['golden', 200, 'lamps'],
+    ['studio', 120, ''],
+  ]) {
+    if (!wanted(scene)) continue;
+    const aimed = await measure(scene, samples, { change });
+    const blind = await measure(scene, samples * 2, { change, sampleLights: false });
+    const worst = Math.max(...aimed.mean.map((m, i) => Math.abs(m / blind.mean[i] - 1)));
+    check(
+      `aiming at lights does not change the brightness of "${scene}"`,
+      worst < 0.02,
+      `${show(aimed.mean)} against ${show(blind.mean)}, off by ${(worst * 100).toFixed(2)}%`,
+    );
   }
 
   if (wanted('smooth')) {
